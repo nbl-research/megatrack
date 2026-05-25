@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+._*
+
+# MATLAB autosaves / backups
+*.asv
+*.m~
+
+# Editor / IDE
+*~
+*.swp
+.idea/
+.vscode/
+
+# Logs (created by mgtk_* bash drivers in CWD)
+*.log

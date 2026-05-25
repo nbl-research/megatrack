@@ -1,0 +1,191 @@
+#!/bin/bash -u
+
+#--------------
+# Help message
+#--------------
+
+usage() {
+cat << EOF
+
+Usage:
+ $(basename $0) [options]
+
+ IMPORTANT: This stage currently only works with MegaTrack's 1-step registration.
+            If you've done a 2-stage registration, do not run this step.
+
+ Optional:
+   -d <dissection> ........ Name of the directory in mgt_out_dir containing the output
+                            for the given dissection, e.g.: FAT_LH ArcL_LH.
+                            Call this option once for each dissection (see example).
+                            By default, MegaTrack will search for any directories you
+                            place in mgt_out_dir and use them as dissections.
+
+ Optional & conflicting:
+   -o <mgt_out_dir> ....... Name of the directory containing the output of the previous
+                            step (mgtk_3_dissect). Default = 3_OUT.
+   -p <preset_filter> ..... If a preset filter was used in the previous step, then
+                            providing the filter's name will be equivalent to setting
+                            the -o option to '3_OUT_PRESET_FILTER_NAME'.
+
+ Examples:
+   $(basename $0) -o my_output_directory -d FAT_LH -d ArcL_LH
+   $(basename $0) -d FAT_LH -d ArcL_LH
+
+EOF
+exit 1
+}
+
+[ $# -lt 1 ] && usage
+
+
+#---------------
+# Parse options
+#---------------
+
+logopts="$@"
+MGT_OUT_DIR=""
+PRESET_FILTER=""
+
+while getopts "d:o:p:h" opt; do
+    case "$opt" in
+    d)
+        DISSECTIONS+=("$OPTARG")
+        ;;
+    o)
+        MGT_OUT_DIR="$OPTARG"
+        ;;
+    p)
+        PRESET_FILTER="$OPTARG"
+        ;;
+    h)
+        usage
+        ;;
+    *)
+        echo "$(basename $0): ERROR: Invalid option -$OPTARG"
+        usage
+        ;;
+    esac
+done
+shift $((OPTIND-1))
+
+# Output directory
+if [ "$PRESET_FILTER" != "" ] && [ "$MGT_OUT_DIR" != "" ]; then
+    echo
+    echo "$(basename $0): ERROR: cannot use both -o and -p options simultaneously."
+    echo
+    exit 2
+elif [ "$MGT_OUT_DIR" != "" ]; then
+    MGT_OUT_DIR="$(basename $MGT_OUT_DIR)"
+elif [ "$PRESET_FILTER" != "" ]; then
+    MGT_OUT_DIR="3_OUT_$PRESET_FILTER"
+else
+    MGT_OUT_DIR="3_OUT"
+fi
+
+# Define dissections
+if [ ! -z ${DISSECTIONS+x} ]; then
+    for d in ${DISSECTIONS[@]}; do
+        dissections="${d} ${dissections}"
+    done
+else
+    dissections="$(find $MGT_OUT_DIR -mindepth 1 -maxdepth 1 -type d ! -name MNI_PREFILT ! -name MNI_Density | sort)"
+fi
+
+# Define subject list
+list="$(cat 0_TRK/demographic_list.txt)"
+
+
+#----------
+# Log file
+#----------
+
+logfile="$MGT_OUT_DIR/$(basename $0).log"
+
+
+#-------------------------
+# Create probability maps
+#-------------------------
+
+{ 
+# BEGIN CODE BLOCK FOR REDIRECTION.
+
+# Start message
+cat << EOF
+
+=========================================================================
+
+Started: $(date)
+$(basename $0) $logopts
+
+EOF
+
+# Main loop
+numDis=0
+totDis=$(echo "$dissections" | wc -w)
+for dis in $dissections; do
+
+    numDis=$((numDis+1))
+    d="$(basename $dis)"
+    wd="$MGT_OUT_DIR/$d"
+    mniDirOut="$MGT_OUT_DIR/$d/MNI_Density"
+    binMapsCmd=""
+    numSubj=0
+
+    mkdir -p $mniDirOut
+
+    echo
+    echo "-----------------------------------------------"
+    echo "********** $d -- $numDis/$totDis **********"
+    echo "-----------------------------------------------"
+
+    for s in $list; do
+
+        if [ "${s:0:1}" == "#" ]; then
+            continue
+        fi
+
+        numSubj=$((numSubj+1))
+        name="${s%.trk}"
+        native="$wd/Native/${name}_$d"
+        coeff="1_TMP/${name}_coeff"
+        bin="${native}_bin"
+        mniBin="$mniDirOut/${name}_${d}_bin_warped"
+        max=$(fslstats $native -r | awk '{print $2}')
+        
+        echo $name
+        
+        if [ $(echo "$max == 0" | bc) -ne 0 ]; then
+            fslmaths $native -bin $bin -odt "input" 2>&1
+        else
+            fslmaths $native $bin -odt "input" 2>&1
+        fi
+
+        applywarp -i $bin -r $FSLDIR/data/standard/MNI152_T1_1mm -w $coeff -o $mniBin 2>&1
+        fslmaths $mniBin -thr 0.5 -bin $mniBin 2>&1
+
+        if [ $numSubj -eq 1 ]; then
+            binMapsCmd="$mniBin"
+        else
+            binMapsCmd="$binMapsCmd -add $mniBin"
+        fi
+
+    done
+
+    fslmaths $binMapsCmd -div $numSubj -mul 100 $wd/${d}_FullProbMap 2>&1
+
+done
+
+
+# Finish message
+cat << EOF
+
+
+Finished: $(date)
+=========================================================================
+
+EOF
+
+# END OF CODE BLOCK.
+} | tee "$logfile"
+
+

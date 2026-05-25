@@ -1,0 +1,43 @@
+#!/bin/bash
+
+usage() {
+cat << EOF
+
+Usage:
+  $(basename $0) <nifti_file> [output_name]
+
+Transforms the input file to the space of the MNI152 1mm template.
+This involves switching to LAS and adding an origin.
+The script expects the input files to be in this space already but
+to be in RAS or with origin removed.
+
+EOF
+exit 1
+}
+
+[ $# -eq 0 -o $# -gt 2 ] && usage
+
+inFile=$1
+affFile="${inFile}.$(date +%Y%m%d.%H%M%S).mat"
+targ=$FSLDIR/data/standard/MNI152_T1_1mm
+
+if [ $# -eq 2 ]; then
+  oName=$2
+else
+  [ "${1: -4}" == ".nii" ] && name="${1::${#1}-4}" 
+  [ "${1: -7}" == ".nii.gz" ] && name="${1::${#1}-7}"
+  oName=${name}_MNIhdr
+fi
+
+{
+cat << EOF
+1 0 0 0
+0 1 0 0
+0 0 1 0
+0 0 0 1
+EOF
+} > $affFile
+
+flirt -in $inFile -ref $targ -applyxfm -init $affFile -out $oName
+
+rm $affFile

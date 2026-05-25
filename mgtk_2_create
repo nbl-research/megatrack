@@ -1,0 +1,219 @@
+#!/bin/bash -u
+
+#--------------
+# Help message
+#--------------
+
+usage() {
+cat << EOF
+
+Usage:
+ $(basename $0) [options]
+
+ Optional:
+   -c ................. Use compression.
+   -s ................. Flip right hemisphere streamlines symmetrically about the mid-sagittal 
+                        plane, removing any commissural streamlines in the process.
+   -r ................. Get residuals (i.e. discarded tracks).
+   -o <mgt_out_dir> ... Name of output directory. Default = '3_OUT'.
+   -d <list.txt> ...... Demographic list text file. Default = 0_TRK/demographic_list.txt. 
+   
+ Optional & conflicting:
+   -p <name> .......... Use preset filter where 'name' is the name of the filter 
+                        directory in '2_PRESET_FILTERS'.
+   -m <name> .......... Use a custom ROI as a filter where 'name' is the filter's
+                        file name.
+
+ Examples:
+   $(basename $0) -c
+   $(basename $0) -c -p LEFT_HEMISPHERE
+   $(basename $0) -c -o my_output_directory
+
+EOF
+exit 1
+}
+
+[ $# -lt 1 ] && usage
+
+
+#---------------
+# Parse options
+#---------------
+
+logopts="$@"
+compress=false
+symFlip=
+residual=false
+useprefilt=false
+dissection=""
+PRESET_FILTER=""
+PREFILT_MASK=""
+SYMPLANE=""
+MGT_OUT_DIR=""
+DEMOG_FILE=""
+
+[[ ! -v NBLDIR ]] && NBLDIR="" #set to "" if it doesn't exist (required for the matlab code).
+
+while getopts "cfm:o:d:p:rs" opt; do
+    case "$opt" in
+    c)
+        compress=true
+        ;;
+    f)
+        useprefilt=true
+        ;;
+    p)
+        useprefilt=true
+        PRESET_FILTER="$OPTARG"
+        PREFILT_MASK=""
+        ;;
+    m)
+        useprefilt=true
+        PREFILT_MASK="$OPTARG"
+        PRESET_FILTER=""
+        ;;
+    o)
+        MGT_OUT_DIR="$OPTARG"
+        ;;
+    d)
+        DEMOG_FILE="$OPTARG"
+        ;;
+    r)
+        residual=true
+        ;;
+    s)
+        symFlip=true
+        ;;
+    *)
+        echo "$(basename $0): ERROR: Invalid option -$OPTARG"
+        usage
+        ;;
+    esac
+done
+shift $((OPTIND-1))
+
+# Dissections?? <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< PLEASE CHECK 
+if [ $# -gt 0 ] ; then
+  dissection="$1"
+fi
+
+# Output directory
+if [ "$MGT_OUT_DIR" != "" ]; then
+    MGT_OUT_DIR="$MGT_OUT_DIR"
+elif [ "$PRESET_FILTER" != "" ]; then
+    MGT_OUT_DIR="3_OUT_$PRESET_FILTER"
+else
+    MGT_OUT_DIR="3_OUT"
+fi
+
+if [ ! -d "$MGT_OUT_DIR" ]; then
+    mkdir "$MGT_OUT_DIR"
+fi
+
+# Check demographic list file exists.
+if [ "$DEMOG_FILE" != "" ] && [ ! -e "$DEMOG_FILE" ]; then
+  echo 
+  echo "$(basename $0): ERROR: File not found: $DEMOG_FILE"
+  echo
+  exit 1
+fi
+
+#----------
+# Log file
+#----------
+
+logdir="$MGT_OUT_DIR"
+logfile="$logdir/$(basename $0).$(date +%Y%m%d.%H%M%S).log"
+
+#-----------------
+# Run mt_2_create
+#-----------------
+
+{ 
+# BEGIN CODE BLOCK FOR REDIRECTION
+
+cat << EOF
+
+=========================================================================
+
+Started: $(date)
+$(basename $0) $logopts
+
+EOF
+
+# Launch matlab
+#addpath(genpath('~/git/nbl/src'));
+#addpath(genpath('~/software/storage/NIfTI_20140122'));
+nohup matlab -nodesktop -nodisplay -nosplash 2>&1 << EOF
+if ~isempty('${NBLDIR}')
+    addpath(genpath('${NBLDIR}/etc/matlab'));
+else
+    addpath(genpath('~/git/nbltools'));
+    addpath(genpath('~/git/megatrack'));
+end
+
+MGT_BASE_DIR=pwd();
+
+if strcmp('${compress}','true')
+    COMPRESS=1;
+else
+    COMPRESS=0;
+end
+
+if strcmp('${useprefilt}','true')
+    USEPREFILT=1;
+else
+    USEPREFILT=0;
+end
+
+if ~strcmp('${dissection}','')
+    DISSECTED_TRACT='${dissection}';
+end
+
+if ~strcmp('${PRESET_FILTER}','')
+    PRESET_FILTER='${PRESET_FILTER}';
+end
+
+if ~strcmp('${PREFILT_MASK}','')
+    PREFILT_MASK='${PREFILT_MASK}';
+end
+
+if strcmp('${residual}','true')
+    GET_RESIDUAL=1;
+else
+    GET_RESIDUAL=0;
+end
+
+if strcmp('${symFlip}','true')
+    SYMFLIP = 1;
+else
+    SYMFLIP = 0;
+end
+
+if ~strcmp('${SYMPLANE}','')
+    SYMPLANE='${SYMPLANE}';
+end
+
+if ~strcmp('${MGT_OUT_DIR}','')
+    MGT_OUT_DIR='${MGT_OUT_DIR}';
+end
+
+demographic_list = '${DEMOG_FILE}';
+
+run('mt_2_create');
+
+EOF
+
+# End message
+cat << EOF
+
+
+Finished: $(date)
+=========================================================================
+
+EOF
+
+# END OF CODE BLOCK
+} | tee "$logfile"
+
+

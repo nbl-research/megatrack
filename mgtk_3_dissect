@@ -1,0 +1,207 @@
+#!/bin/bash -u
+
+#--------------
+# Help message
+#--------------
+
+usage() {
+cat << EOF
+
+Usage:
+ $(basename $0) [options] <dissections>
+
+ Optional:
+   <dissections> ........ Names of the directories in mgt_out_dir containing ROIs
+                          for dissection, e.g.: FAT_LH ArcL_LH.
+                          Each directory must have the appropriate sub-directories
+                          that determine the role of each ROI. Valid names are:
+                          AND, EITHER_END, NOT, CUT.
+                          By default, MegaTrack will search for any directories you
+                          place in mgt_out_dir and use them as dissections.
+   -s ................... Use this option if you concatenated the MegaTrack using the 
+                          symmetric flipping of the right hemisphere.
+   -r ................... Get residual of each dissection (i.e. discarded tracks).
+   -x <value> ........... Use Matlab parpool with <value> number of workers.
+                          Default = uses Matlab's defaults (varies by computer). 
+
+ Optional & conflicting:
+   -o <mgt_out_dir> ..... Name of the directory containing the output of the previous
+                          step (mgtk_2_create) and the ROIs for the dissection.
+                          Default = 3_OUT.
+   -p <preset_filter> ... If a preset filter was used in the previous step, then
+                          providing the filter's name will be equivalent to setting
+                          the -o option to '3_OUT_PRESET_FILTER_NAME'.
+
+ Examples:
+   $(basename $0) FAT_LH ArcL_LH
+   $(basename $0) -o my_output_directory FAT_LH ArcL_LH
+   $(basename $0) -p FRONTAL_LH -x 10 FAT_LH ArcL_LH
+
+EOF
+exit 1
+}
+
+[ $# -lt 1 ] && usage
+
+
+#---------------
+# Parse options
+#---------------
+
+logopts="$@"
+MGT_OUT_DIR=""
+PRESET_FILTER=""
+dissections=""
+residual=false
+group_outliers=false
+subject_outliers=false
+parNum=0  #i.e. use the local profile for parpool.
+symSplit=
+
+[[ ! -v NBLDIR ]] && NBLDIR="" #set to "" if it doesn't exist (required for the matlab code).
+
+while getopts "o:gp:rsx:h" opt; do
+    case "$opt" in
+    o)
+        MGT_OUT_DIR="$OPTARG"
+        ;;
+    g)
+        group_outliers=true
+        ;;
+    p)
+        PRESET_FILTER="$OPTARG"
+        ;;
+    r)
+        residual=true
+        ;;
+    s)
+        symSplit=true
+        ;;
+    x)
+        parNum=$OPTARG
+        ;;
+    h)
+        usage
+        ;;
+    *)
+        echo "$(basename $0): ERROR: Invalid option -$OPTARG"
+        usage
+        ;;
+    esac
+done
+shift $((OPTIND-1))
+
+# Output directory
+if [ "$PRESET_FILTER" != "" ] && [ "$MGT_OUT_DIR" != "" ]; then
+    echo
+    echo "$(basename $0): ERROR: cannot use both -o and -p options simultaneously."
+    echo
+    exit 2
+fi
+
+# Define dissections
+for file in "$@"; do
+ dissections="'${file}' ${dissections}"
+done
+dissections="{$dissections}"
+
+
+#----------
+# Log file
+#----------
+
+if [ "$MGT_OUT_DIR" != "" ]; then
+    logdir="$MGT_OUT_DIR"
+elif [ "$MGT_OUT_DIR" == "" ]; then
+    MGT_OUT_DIR="3_OUT"
+    logdir="$MGT_OUT_DIR"
+elif [ "$PRESET_FILTER" != "" ]; then
+    logdir="3_OUT_$PRESET_FILTER"
+fi
+logfile="$logdir/$(basename $0).$(date +%Y%m%d.%H%M%S).log"
+
+
+#-----------------
+# Run mt_3_filter
+#-----------------
+
+{ # BEGIN CODE BLOCK FOR REDIRECTION
+
+# Start message
+cat << EOF
+
+=========================================================================
+
+Started: $(date)
+$(basename $0) $logopts
+
+EOF
+
+# Launch matlab
+#addpath(genpath('~/git/nbl/src'));
+#addpath(genpath('~/software/storage/NIfTI_20140122'));
+nohup matlab -nodesktop -nodisplay -nosplash 2>&1 << EOF
+if ~isempty('${NBLDIR}')
+    addpath(genpath('${NBLDIR}/etc/matlab'));
+else
+    addpath(genpath('~/git/nbltools'));
+    addpath(genpath('~/git/megatrack'));
+end
+
+MGT_BASE_DIR=pwd();
+
+if ~isempty(${dissections})
+    DISSECTED_TRACTS=${dissections};
+end
+
+if strcmp('${group_outliers}','true')
+    REMOVE_GROUP_OUTLIERS=1;
+else
+    REMOVE_GROUP_OUTLIERS=0;
+end
+
+if strcmp('${subject_outliers}','true')
+    REMOVE_SUBJECT_OUTLIERS=1;
+else
+    REMOVE_SUBJECT_OUTLIERS=0;
+end
+
+if strcmp('${residual}','true')
+    GET_RESIDUAL=1;
+else
+    GET_RESIDUAL=0;
+end
+
+if ~strcmp('${MGT_OUT_DIR}','')
+    MGT_OUT_DIR='${MGT_OUT_DIR}';
+end
+
+if strcmp('${symSplit}','true')
+    SYMSPLIT = 1;
+else
+    SYMSPLIT = 0;
+end
+
+if ~strcmp('${PRESET_FILTER}','')
+    PRESET_FILTER='${PRESET_FILTER}';
+end
+
+parNumWork=${parNum};
+
+run('mt_3_filter');
+
+EOF
+
+
+# End message
+cat << EOF
+
+
+Finished: $(date)
+=========================================================================
+
+EOF
+
+# END OF CODE BLOCK
+} | tee "$logfile"
+

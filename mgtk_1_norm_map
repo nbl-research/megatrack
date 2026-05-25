@@ -1,0 +1,79 @@
+#!/bin/sh -u
+
+cat /dev/null > ./${0##*/}.log
+
+echo "NBLDIR=${NBLDIR}" >> ./${0##*/}.log 2>&1
+echo "Running ${0} with parameters: ${@}" >> ./${0##*/}.log 2>&1
+
+STRUCT_CONTRAST=""
+TEMPLATE="Template_T1"
+
+# Parse options
+while getopts "t:T:" opt; do
+    case "$opt" in
+    t)
+        STRUCT_CONTRAST="$OPTARG"
+        ;;
+    T)
+        TEMPLATE="$OPTARG"
+        ;;
+    '?')
+        echo "mgtk_1_norm_map [-t STRUCT_CONTRAST] [-T TEMPLATE] CONTRAST"
+        exit 1
+        ;;
+    esac
+done
+
+shift $((OPTIND-1))
+
+MAP=$1
+
+echo STARTING mgtk_1_norm_map >> ./${0##*/}.log
+
+megatrack_dir=`pwd`
+TRK=${megatrack_dir}/0_TRK
+T1_DIR=${megatrack_dir}/0_T1
+TMP=${megatrack_dir}/1_TMP
+MNI=${megatrack_dir}/2_MNI
+REF=${NBLDIR}/data/REF
+
+mkdir -p $TMP
+mkdir -p $MNI
+
+demographic_list="${TRK}/demographic_list.txt"
+
+if [ ! -f ${demographic_list} ] ; then
+    subject_list=`ls ${TRK}/*.trk`
+else
+    subject_list=`awk '/^.*\.trk$/' ${demographic_list} | awk '!/^#.*/'`
+fi
+
+echo "mgtk_1_norm_map $MAP ${subject_list}"
+
+for file in ${subject_list} ; do
+
+    tok=".trk";
+    subject=`basename $file`
+    subject=${subject%*${tok}*}${subject#*${tok}*};
+
+    echo processing $subject >> ./${0##*/}.log
+
+    if [ ! "${STRUCT_CONTRAST}" == "" ] ; then
+
+        if [ ! -f "${TMP}/${subject}_${MAP}_to_${STRUCT_CONTRAST}.nii.gz" ] ; then
+            applywarp --ref=${T1_DIR}/${subject}_${STRUCT_CONTRAST} --in=${TRK}/${subject}_${MAP} --warp=${TMP}/${subject}_t1coeff --out=${TMP}/${subject}_${MAP}_to_${STRUCT_CONTRAST}
+        fi
+
+        if [ ! -f "${MNI}/${subject}_${MAP}_to_${TEMPLATE}" ] ; then
+            applywarp --ref=${REF}/${TEMPLATE} --in=${TMP}/${subject}_${MAP}_to_${STRUCT_CONTRAST} --warp=${TMP}/${subject}_mni_coeff --out=${MNI}/${subject}_${MAP}_to_${TEMPLATE}
+        fi
+
+    else
+        if [ ! -f "${MNI}/${subject}_${MAP}_to_${TEMPLATE}" ] ; then
+            applywarp --ref=${REF}/${TEMPLATE} --in=${TRK}/${subject}_${MAP} --warp=${TMP}/${subject}_mni_coeff --out=${MNI}/${subject}_${MAP}_to_${TEMPLATE}
+        fi
+    fi
+
+
+done
+

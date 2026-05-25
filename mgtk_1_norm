@@ -1,0 +1,196 @@
+#!/bin/bash -u
+
+#--------------
+# Help message
+#--------------
+
+usage() {
+cat << EOF
+
+Usage:
+ $(basename $0) [options]
+
+ Options:
+   -d ...................... Use defaults.
+   -n <native_brain_tag> ... Common string for the structural contrast in diffusion space.
+   -t <t1_tag> ............. Common string for the structural contrast to be mapped to template.
+   -m <method> ............. Method to use while applying transformation from native diffusion space
+                             to T1 space. Options: 
+                                 affine ... only use affine transformation.
+                                 full ..... use affine and nonlinear warp (default).
+   -r <template> ........... Reference (target) space template.
+   -c ...................... Use compression.
+   -e <value> .............. Tolerance value for compression. Default = 0.4.
+   -a ...................... Use this option when the warp field was calculated using ANTs.
+                             Make sure the warp2mni file is the ANTs InverseWarp.
+   -x <value> .............. Use Matlab parpool with <value> number of workers.
+                             Default = uses Matlab defaults (varies by computer).
+
+ Example:
+   $(basename $0) -n AP
+   $(basename $0) -n AP -t T1_1mm -c
+   $(basename $0) -n AP -t T1_1mm -m full -c -x 12
+
+EOF
+exit 1
+}
+
+[ $# -lt 1 ] && usage
+
+
+#---------------
+# Parse options
+#---------------
+
+logopts="$@"
+runDefaults=0
+compress=false
+native_brain_tag=""
+t1_tag=""
+template=""
+parNum=0  #i.e. use the local profile for parpool.
+method=full
+useAnts=0
+compTol=0.4
+
+[[ ! -v NBLDIR ]] && NBLDIR="" #set to "" if it doesn't exist (required for the matlab code).
+
+while getopts "ce:dn:t:r:x:am:" opt; do
+    case "$opt" in
+    d)
+        runDefaults=1
+        ;;
+    n)
+        native_brain_tag="$OPTARG"
+        ;;
+    t)
+        t1_tag="$OPTARG"
+        ;;
+    m)
+        method="$OPTARG"
+        ;;
+    r)
+        template="$OPTARG"
+        ;;
+    c)
+        compress=true
+        ;;
+    e)
+        compTol=$OPTARG
+        ;;
+    a)
+        useAnts=1
+        ;;
+    x)
+        parNum=$OPTARG
+        ;;
+    *)
+        echo "$(basename $0): ERROR: Invalid option -$OPTARG"
+        usage
+        ;;
+    esac
+done
+shift $((OPTIND-1))
+
+if [ $runDefaults -eq 1 ]; then
+    if [ "$native_brain_tag" != "" ] || [ "$t1_tag" != "" ] || [ "$template" != "" ]; then
+        echo "****************"
+        echo "$(basename $0): ERROR: Invalid use of options."
+        echo "****************"
+        usage
+    fi
+fi
+
+if [ "$method" != "affine" ] && [ "$method" != "full" ]; then
+    echo "****************"
+    echo "$(basename $0): ERROR: Invalid argument for option 'method'."
+    echo "****************"
+    exit 2
+fi
+
+#----------
+# Log file
+#----------
+
+logfile="$(basename $0).$(date +%Y%m%d.%H%M%S).log"
+
+
+#--------------------
+# Run mt_1_normalize
+#--------------------
+
+{ # BEGIN CODE BLOCK FOR REDIRECTION
+
+# Start message
+cat << EOF
+
+=========================================================================
+
+Started: $(date)
+$(basename $0) $logopts
+
+EOF
+
+# Launch matlab
+#addpath(genpath('~/git/nbl/src'));
+#addpath(genpath('~/software/storage/NIfTI_20140122'));
+nohup matlab -nodesktop -nodisplay -nosplash 2>&1 << EOF
+if ~isempty('${NBLDIR}')
+    addpath(genpath('${NBLDIR}/etc/matlab'));
+else
+    addpath(genpath('~/git/nbltools'));
+    addpath(genpath('~/git/megatrack'));
+end
+
+MGT_BASE_DIR=pwd();
+
+if strcmp('${compress}','true')
+    COMPRESS=1;
+else
+    COMPRESS=0;
+end
+
+compression_tolerance=${compTol};
+
+if ~strcmp('${native_brain_tag}','')
+    NATIVE_BRAIN_TAG='${native_brain_tag}';
+end
+
+if ~strcmp('${t1_tag}','')
+    T1_TAG='${t1_tag}';
+else
+    T1_TAG=[];
+end
+
+if ~strcmp('${template}','')
+    TEMPLATE='${template}';
+end
+
+if strcmp('${method}','affine')
+    native2t1Method = 'affine';
+else
+    native2t1Method = 'full';
+end
+
+antsWarp=${useAnts};
+
+parNumWork=${parNum};
+
+run('mt_1_normalize');
+
+EOF
+
+
+# End message
+cat << EOF
+
+
+Finished: $(date)
+=========================================================================
+
+EOF
+
+# END OF CODE BLOCK
+} | tee "$logfile"
+
+

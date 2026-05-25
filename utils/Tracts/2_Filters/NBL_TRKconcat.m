@@ -1,0 +1,318 @@
+function []= NBL_TRKconcat (name,varargin)
+% NBL_TRKconcat('name.trk','trk1.trk','trk2.trk',.... 'trkN.trk')
+
+% concatenate .trk file from differrent dataset (using the ID proprety)
+
+number_tracts=nargin-1;
+number_streamlines=0;
+
+for i=1:number_tracts
+    
+    if i==1
+        
+        [temp_info, tmp_tracks] = Readtrk(char(varargin(i)));
+        [tmp_tracks_fx]=NBL_tractsFOV2MTX(temp_info, tmp_tracks);
+        [nrows, ~] = cellfun(@size, tmp_tracks_fx);
+        
+        double_tmp_tracks=cell2mat(tmp_tracks_fx);
+        double_tmp_tracks(:,7)=i;
+        
+        big_tmp=mat2cell(double_tmp_tracks, nrows);
+        big_track=big_tmp;
+        
+    else
+        
+        [temp_info, tmp_tracks] = Readtrk(char(varargin(i)));
+        [tmp_tracks_fx]=NBL_tractsFOV2MTX(temp_info, tmp_tracks);
+        [nrows, ~] = cellfun(@size, tmp_tracks_fx);
+        
+        double_tmp_tracks=cell2mat(tmp_tracks_fx);
+        double_tmp_tracks(:,7)=i;
+        
+        big_tmp=mat2cell(double_tmp_tracks, nrows);
+        big_track=cat(1,big_track,big_tmp);
+        
+    end
+    
+    number_streamlines=number_streamlines + length(nrows);
+    
+end
+
+temp_info.n_scalar=4;
+temp_info.n_count=number_streamlines;
+
+
+Writetrk(temp_info,big_track,name)
+  
+end
+
+function [INFO, TRACTS]=Readtrk(trk)
+
+%======================================
+%  reading TRK
+%======================================
+
+fid=fopen(trk,'r','l');
+
+disp('reading header....')
+
+INFO.id_string     = fread(fid,6,'*char');
+INFO.dim           = fread(fid,3,'int16');
+INFO.voxel_size    = fread(fid,3,'float32');
+INFO.origin        = fread(fid,3,'float32');
+
+INFO.n_scalar      = fread(fid,1,'int16');
+% n_scalars is just a tag that tells how many
+% scalars (for each track point) are saved
+%in the track file
+
+INFO.scalar_name   = fread(fid,[10 20],'*char');
+INFO.n_properties  = fread(fid,1,'int16');
+INFO.property_name = fread(fid,[10 20],'*char');
+INFO.vox_to_ras    = fread(fid,[4 4],'float32');
+% INFO.vox_to_ras =   fread(fid, 16, 'float32');
+
+INFO.reserved      = fread(fid,444,'*char');
+
+INFO.voxel_order   = fread(fid,4,'*char');
+INFO.pad2          = fread(fid,4,'*char');
+INFO.img_orient_pat= fread(fid,6,'float32');
+INFO.pad1          = fread(fid,2,'*char');
+
+INFO.invert_x      = fread(fid,1,'*uchar');
+INFO.invert_y      = fread(fid,1,'*uchar');
+INFO.invert_z      = fread(fid,1,'*uchar');
+INFO.swap_xy       = fread(fid,1,'*uchar');
+INFO.swap_yz       = fread(fid,1,'*uchar');
+INFO.swap_zx       = fread(fid,1,'*uchar');
+
+INFO.n_count       = fread(fid,1,'int32');
+% voxel count is basically the number of voxels in connection with
+% the fiber tracks. So there is no multiple counting
+
+INFO.version       = fread(fid,1,'int32');
+INFO.hdr_size      = fread(fid,1,'int32');
+
+
+disp('reading data....')
+
+%INFO.n_count=1102900;
+
+TRACTS=cell(INFO.n_count,1);
+
+% coordinates + #of scalars
+datasize=double(3+INFO.n_scalar);
+
+if INFO.n_properties > 0
+    disp('WARNING! There are track properties here and are not loaded!')
+end
+
+
+% tic
+for t=1:INFO.n_count
+    
+    %according to the body of the track file
+    
+    trlen      = double(fread(fid,1,'*int32'));
+    TRACTS{t}  = fread(fid,[datasize trlen],'float32')';
+    
+    
+end
+% toc
+fclose(fid);
+
+INFO;
+end
+
+function [TRACTS]=NBL_tractsFOV2MTX(INFO,TRACTS)
+
+% CHECK
+
+% [TRACTS]=NBL_tractsFOV2MTX(INFO,TRACTS,conf)
+
+dim        = INFO.dim;
+voxel_size = INFO.voxel_size;
+n_count    = INFO.n_count;
+
+%disp('reordering data...')
+
+if isfield(INFO,'coord_shift')
+    INFO.coord_shift=INFO.coord_shift;
+else
+    INFO.coord_shift=[1 1 1];
+end
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% check if it is passing values correctly
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+for t=1:n_count
+    TRACTS{t}(:,1)=(TRACTS{t}(:,1)/voxel_size(1))+INFO.coord_shift(1);
+    TRACTS{t}(:,2)=(TRACTS{t}(:,2)/voxel_size(2))+INFO.coord_shift(2);
+    TRACTS{t}(:,3)=(TRACTS{t}(:,3)/voxel_size(3))+INFO.coord_shift(3);
+    
+end
+
+end
+
+function Writetrk(INFO,TRACTS,outputTRK)
+
+
+%======================================
+%====== Starting Spaghetti=>TRK =======
+%======================================
+
+%FOR NBL/BRC to correct from 1mm interpolation bias.
+%NBL_writetrk(TRACTS,INFO,1.5,-1,-1,'test_shift.trk')
+
+%hard coded data parameters
+id_string           = ['TRACK'];
+dim                 = INFO.dim;
+voxel_size          = INFO.voxel_size;
+origin              = [0 0 0];
+
+if isfield(INFO,'coord_shift')
+   INFO.coord_shift=INFO.coord_shift;
+else 
+   INFO.coord_shift=[1 1 1];
+end
+
+for i=1:20
+    scalar_name(i,1:10)=0;
+end
+
+if INFO.n_scalar>0
+    
+    n_scalars=INFO.n_scalar;
+    
+    % scalar names
+    name1=['IdxAFD'];
+    name2=['IdxDWI'];
+    name3=['IdxAng'];
+    name4=['IdSubj'];
+    
+    
+    scalar_name(1:6,1)=name1;
+    scalar_name(1:6,2)=name2;
+    scalar_name(1:6,3)=name3;
+    scalar_name(1:6,4)=name4;
+    
+end
+%CHECKKK
+% for i=1:20
+%         scalar_name(i,1:10)=0;
+% end
+% 
+% if strcmp(conf.technique,'dti')
+%     n_scalars=0;
+% elseif strcmp(conf.technique,'sd')
+%     
+%     n_scalars=3;
+%     
+%     % scalar names
+%     name1=['IdxAFD'];
+%     name2=['IdxDWI'];
+%     name3=['IdxAng'];
+% 
+%     
+% scalar_name(1:6,1)=name1;
+% scalar_name(1:6,2)=name2;
+% scalar_name(1:6,3)=name3;
+%    
+% end
+
+
+n_properties=0;
+for i=1:10
+    property_name(i,1:20)=0;
+end
+
+reserved(1:508)     = 0;
+voxel_order         = ['RAS'];
+pad2                = ['RAS'];
+image_orientation   = [-1 0 0 0 -1 0];
+pad1                = 0;
+
+invert_x            = uint8(0);
+invert_y            = uint8(0);
+invert_z            = uint8(0);
+swap_xy             = uint8(0);
+swap_yz             = uint8(0);
+swap_zx             = uint8(0);
+
+n_count             = length(TRACTS);
+version             = INFO.version;
+hdr_size            = 1000;
+
+%============================================
+%  Cleaning spaghetti (removing double points)
+    % and going back to mm space
+%============================================
+
+disp('shifting streamling data...')
+
+%tic
+for t=1:n_count
+    TRACTS{t}(:,1)=(TRACTS{t}(:,1)-INFO.coord_shift(1))*voxel_size(1);
+    TRACTS{t}(:,2)=(TRACTS{t}(:,2)-INFO.coord_shift(2))*voxel_size(2);
+    TRACTS{t}(:,3)=(TRACTS{t}(:,3)-INFO.coord_shift(3))*voxel_size(3);
+    
+    %CHECK
+    
+%      TRACTS{t}(:,1)=(TRACTS{t}(:,1)-conf.coord_shift(1))*voxel_size(1);
+%     TRACTS{t}(:,2)=(TRACTS{t}(:,2)-conf.coord_shift(2))*voxel_size(2);
+%     TRACTS{t}(:,3)=(TRACTS{t}(:,3)-conf.coord_shift(3))*voxel_size(3);
+%     
+    
+end
+%toc
+
+%======================================
+%  Writing TRK
+%======================================
+fid=fopen(outputTRK,'wb','l');
+
+fwrite(fid,id_string,'char');
+fwrite(fid,0,'uint8'); %PAD FLAVIO...
+fwrite(fid,dim,'int16');
+fwrite(fid,voxel_size,'float32');
+fwrite(fid,origin,'float32');
+
+fwrite(fid,n_scalars,'int16');
+fwrite(fid,scalar_name,'char');
+fwrite(fid,n_properties,'int16');
+fwrite(fid,property_name,'uint8');
+
+% fwrite(fid,mtx,'float32');
+
+fwrite(fid,reserved,'uint8');
+fwrite(fid,voxel_order,'char');
+fwrite(fid,0,'uint8'); %PAD FLAVIO
+fwrite(fid,pad2,'char');
+fwrite(fid,0,'uint8'); %PAD FLAVIO
+fwrite(fid,image_orientation,'float32');
+fwrite(fid,pad1,'int16'); %double pad uint8
+
+fwrite(fid,invert_x,'uchar');
+fwrite(fid,invert_y,'uchar');
+fwrite(fid,invert_z,'uchar');
+fwrite(fid,swap_xy,'uchar');
+fwrite(fid,swap_yz,'uchar');
+fwrite(fid,swap_zx,'uchar');
+
+fwrite(fid,n_count,'int32');
+fwrite(fid,version,'int32');
+fwrite(fid,hdr_size,'int32');
+
+disp('saving....')
+
+%tic
+for t=1:n_count
+   fwrite(fid,size(TRACTS{t},1),'int32'); 
+   fwrite(fid,TRACTS{t}','float32');
+end
+%toc
+fclose(fid);
+end
